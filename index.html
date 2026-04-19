@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>PAX Flow</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; }
+  #map { width: 100%; height: 100%; background: #0a0a10; }
+
+  #import-btn {
+    position: fixed;
+    top: 16px; right: 16px;
+    z-index: 1000;
+    width: 32px; height: 32px;
+    background: rgba(6, 6, 14, 0.90);
+    border: 1px solid rgba(0, 255, 120, 0.40);
+    color: #00ff88;
+    font-size: 21px; line-height: 1;
+    cursor: pointer;
+    border-radius: 3px;
+    display: flex; align-items: center; justify-content: center;
+    transition: background 0.15s;
+  }
+  #import-btn:hover { background: rgba(0, 255, 120, 0.12); }
+
+  #mode-controls {
+    position: fixed;
+    bottom: 28px; left: 50%;
+    transform: translateX(-50%);
+    z-index: 1000;
+    display: flex; gap: 6px;
+  }
+  .mode-btn {
+    background: rgba(6, 6, 14, 0.90);
+    border: 1px solid rgba(0, 255, 120, 0.30);
+    color: rgba(0, 255, 120, 0.55);
+    padding: 6px 15px;
+    cursor: pointer;
+    border-radius: 3px;
+    font-size: 10px;
+    letter-spacing: 0.09em;
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    text-transform: uppercase;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+  .mode-btn:hover, .mode-btn.active {
+    background: rgba(0, 255, 120, 0.10);
+    color: #00ff88;
+    border-color: rgba(0, 255, 120, 0.65);
+  }
+
+  /* Leaflet tooltip override */
+  .leaflet-tooltip.ap-tip {
+    background: rgba(6, 6, 14, 0.90);
+    border: 1px solid rgba(0, 255, 120, 0.40);
+    color: #00ff88;
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    border-radius: 2px;
+    padding: 4px 8px;
+    box-shadow: none;
+  }
+  .leaflet-tooltip.ap-tip::before { display: none; }
+
+  /* Link popup */
+  .leaflet-popup-content-wrapper {
+    background: rgba(6, 6, 14, 0.93);
+    border: 1px solid rgba(0, 255, 120, 0.35);
+    border-radius: 3px;
+    box-shadow: none;
+    padding: 0;
+  }
+  .leaflet-popup-content { margin: 10px 13px; min-width: 180px; }
+  .leaflet-popup-tip-container { display: none; }
+  .leaflet-popup-close-button { color: rgba(0,255,120,0.45) !important; font-size: 16px !important; padding: 4px 6px !important; }
+  .lp-dir {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 12px; font-weight: 700; letter-spacing: 0.05em;
+    color: #ffffff; margin-top: 11px; margin-bottom: 5px;
+  }
+  .lp-dir:first-child { margin-top: 0; }
+  .lp-row {
+    display: flex; justify-content: space-between; gap: 14px;
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 12px; color: rgba(200,200,200,0.85); padding: 2px 0;
+  }
+  .lp-pax { white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+<button id="import-btn" title="Import JSON">+</button>
+<input type="file" id="file-input" accept=".json" style="display:none"/>
+
+<div id="mode-controls" style="display:none">
+  <button class="mode-btn active" data-mode="forward">Forward Links</button>
+  <button class="mode-btn"        data-mode="backward">Backward Links</button>
+  <button class="mode-btn"        data-mode="all">All Links</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://unpkg.com/leaflet.geodesic@2.7.1/dist/leaflet.geodesic.umd.min.js"></script>
+<script>
+// ── Constants ────────────────────────────────────────────────────────────────
+const BRIGHT  = '#00ff88';
+const DIM_COL = '#00cc66';
+const DIM_OPA = 0.20;
+const BRIGHT_OPA = 1.0;
+
+// ── Map ──────────────────────────────────────────────────────────────────────
+const map = L.map('map', {
+  center: [30, 0],
+  zoom: 2,
+  worldCopyJump: true,
+  maxBoundsViscosity: 1.0,
+  zoomControl: false,
+  attributionControl: false
+});
+
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  subdomains: 'abcd',
+  maxZoom: 19
+}).addTo(map);
+
+// Clamp latitude to ±85, leave longitude free
+map.on('moveend drag', () => {
+  const c   = map.getCenter();
+  const lat = Math.max(-85, Math.min(85, c.lat));
+  if (Math.abs(lat - c.lat) > 0.0005)
+    map.setView([lat, c.lng], map.getZoom(), { animate: false });
+});
+
+// ── Airport icon ─────────────────────────────────────────────────────────────
+const airportIcon = L.divIcon({
+  html: `<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="8" cy="8" r="6" stroke="#00ff88" stroke-width="1.5" fill="none"/>
+    <circle cx="8" cy="8" r="2.5" fill="#00ff88"/>
+  </svg>`,
+  className: '',
+  iconSize: [16, 16],
+  iconAnchor: [8, 8]
+});
+
+// ── State ────────────────────────────────────────────────────────────────────
+let currentData = null;
+let mode        = 'forward';
+const layers    = L.layerGroup().addTo(map);
+
+// ── Infer watched-link endpoints ──────────────────────────────────────────────
+// The server bug: the watched link itself is injected into the transit data,
+// producing a duplicate linkId within the same depth array. We scan all depth
+// arrays across both directions until we find that pair — the entry IS the
+// watched link. Returns { from, to } or null if not found.
+function findWatchedLink(allDepthArrays) {
+  for (const depthArrays of allDepthArrays) {
+    for (const depth of (depthArrays ?? [])) {
+      const ids = depth.map(l => l.linkId);
+      // The watched link leaks into exactly one depth array as a duplicate:
+      // unique id count will be exactly one less than total item count.
+      if (ids.length !== 2 || new Set(ids).size !== 1) continue;
+      const seen = new Set();
+      for (const leg of depth) {
+        if (seen.has(leg.linkId)) {
+          return {
+            from: { code: leg.fromAirportCode, city: leg.fromAirportCity,
+                    name: leg.fromAirportName, lat: leg.fromLatitude, lon: leg.fromLongitude },
+            to:   { code: leg.toAirportCode,   city: leg.toAirportCity,
+                    name: leg.toAirportName,   lat: leg.toLatitude,   lon: leg.toLongitude }
+          };
+        }
+        seen.add(leg.linkId);
+      }
+    }
+  }
+  return null;
+}
+
+// ── Draw one geodesic leg ─────────────────────────────────────────────────────
+// Leaflet only renders vector layers in the primary world copy, unlike tiles.
+// We manually clone each arc at ±360° / ±720° offsets to populate adjacent
+// world copies during infinite lateral panning. wrap:false prevents the library
+// from re-normalising coordinates back into [-180,180] and collapsing the offsets.
+const WORLD_OFFSETS = [-720, -360, 0, 360, 720];
+
+function drawGeodesic(fromLat, fromLon, toLat, toLon, color, opacity, weight) {
+  for (const offset of WORLD_OFFSETS) {
+    try {
+      new L.Geodesic(
+        [[L.latLng(fromLat, fromLon + offset), L.latLng(toLat, toLon + offset)]],
+        { weight, color, opacity, steps: 64, wrap: false }
+      ).addTo(layers);
+    } catch (_) {}
+  }
+}
+
+// ── Airport marker icons ──────────────────────────────────────────────────────
+const hubIcon = L.divIcon({
+  html: `<svg width="10" height="10" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="5" cy="5" r="3.5" stroke="${DIM_COL}" stroke-width="1" fill="none" opacity="0.55"/>
+    <circle cx="5" cy="5" r="1.5" fill="${DIM_COL}" opacity="0.55"/>
+  </svg>`,
+  className: '', iconSize: [10, 10], iconAnchor: [5, 5]
+});
+
+const DOT_STYLE = { radius: 2, color: DIM_COL, fillColor: DIM_COL,
+                    fillOpacity: 0.45, opacity: 0, weight: 0 };
+
+// Markers (like geodesics) must be cloned across world copies manually.
+function placeMarkerAllWorlds(lat, lon, isHub, label) {
+  for (const offset of WORLD_OFFSETS) {
+    const m = isHub
+      ? L.marker([lat, lon + offset], { icon: hubIcon, zIndexOffset: 500 })
+      : L.circleMarker([lat, lon + offset], DOT_STYLE);
+    if (isHub && label)
+      m.bindTooltip(label, { className: 'ap-tip', direction: 'top', offset: [0, -7] });
+    m.addTo(layers);
+  }
+}
+
+// ── Airport stats ─────────────────────────────────────────────────────────────
+// Per depth array, count how many times each airport appears as a FROM origin
+// or TO destination independently. Hub = appears as FROM in >=2 entries within
+// any single depth array, OR as TO in >=2 entries within any single depth array.
+// A pure pass-through (1× inbound + 1× outbound in same depth) does NOT qualify.
+function collectAirportStats(activeDepths) {
+  const airports = {}; // code → { lat, lon, code, city, isHub }
+
+  function ensure(code, city, lat, lon) {
+    if (!airports[code]) airports[code] = { code, city, lat, lon, isHub: false };
+  }
+
+  for (const depth of activeDepths) {
+    const fromCnt = {}, toCnt = {};
+    for (const leg of depth) {
+      ensure(leg.fromAirportCode, leg.fromAirportCity, leg.fromLatitude,  leg.fromLongitude);
+      ensure(leg.toAirportCode,   leg.toAirportCity,   leg.toLatitude,    leg.toLongitude);
+      fromCnt[leg.fromAirportCode] = (fromCnt[leg.fromAirportCode] || 0) + 1;
+      toCnt  [leg.toAirportCode]   = (toCnt  [leg.toAirportCode]   || 0) + 1;
+    }
+    for (const [code, n] of Object.entries(fromCnt)) if (n >= 2) airports[code].isHub = true;
+    for (const [code, n] of Object.entries(toCnt))   if (n >= 2) airports[code].isHub = true;
+  }
+
+  return Object.values(airports);
+}
+
+// ── Render ────────────────────────────────────────────────────────────────────
+function render() {
+  layers.clearLayers();
+  if (!currentData) return;
+
+  const { fwd, bwd, watched } = currentData;
+  const watchedCodes = new Set([watched.from?.code, watched.to?.code].filter(Boolean));
+
+  // Collect active depth arrays for line drawing + airport stats
+  const activeDepths = [];
+  if (mode === 'forward' || mode === 'all')  activeDepths.push(...fwd);
+  if (mode === 'backward' || mode === 'all') activeDepths.push(...bwd);
+
+  // Aggregate legs by unordered airport pair → per-direction airline/pax breakdown
+  // Used to build popup content; keyed by sorted "AAA|BBB".
+  const pairPopups = {};
+  for (const depth of activeDepths) {
+    for (const leg of depth) {
+      const pairKey = [leg.fromAirportCode, leg.toAirportCode].sort().join('|');
+      if (!pairPopups[pairKey]) pairPopups[pairKey] = {};
+      const dirKey = `${leg.fromAirportCode}→${leg.toAirportCode}`;
+      if (!pairPopups[pairKey][dirKey]) pairPopups[pairKey][dirKey] = {};
+      const airs = pairPopups[pairKey][dirKey];
+      airs[leg.airlineName] = (airs[leg.airlineName] || 0) + leg.passenger;
+    }
+  }
+
+  function buildPopupHtml(pairKey) {
+    const dirs = pairPopups[pairKey];
+    let html = '';
+    for (const [dirKey, airlines] of Object.entries(dirs)) {
+      html += `<div class="lp-dir">▶ ${dirKey}</div>`;
+      for (const [name, pax] of Object.entries(airlines).sort((a,b) => b[1]-a[1]))
+        html += `<div class="lp-row"><span>${name}</span><span class="lp-pax">${pax} pax</span></div>`;
+    }
+    return html;
+  }
+
+  // Draw transit legs — slim visible geodesic + fat invisible selector per world copy
+  for (const depth of activeDepths) {
+    for (const leg of depth) {
+      const pairKey = [leg.fromAirportCode, leg.toAirportCode].sort().join('|');
+      const popupHtml = buildPopupHtml(pairKey);
+      for (const offset of WORLD_OFFSETS) {
+        const from = L.latLng(leg.fromLatitude, leg.fromLongitude + offset);
+        const to   = L.latLng(leg.toLatitude,   leg.toLongitude   + offset);
+        try {
+          // Visible slim line — no interaction
+          new L.Geodesic([[from, to]],
+            { weight: 1, color: DIM_COL, opacity: DIM_OPA, steps: 64, wrap: false, interactive: false }
+          ).addTo(layers);
+          // Invisible fat selector — click target only
+          new L.Geodesic([[from, to]],
+            { weight: 12, color: DIM_COL, opacity: 0, steps: 64, wrap: false }
+          ).bindPopup(popupHtml, { maxWidth: 320, minWidth: 180 }).addTo(layers);
+        } catch (_) {}
+      }
+    }
+  }
+
+  // Draw airport markers (excluding watched link anchors)
+  for (const ap of collectAirportStats(activeDepths)) {
+    if (watchedCodes.has(ap.code)) continue;
+    placeMarkerAllWorlds(ap.lat, ap.lon, ap.isHub,
+      ap.isHub ? `${ap.code} · ${ap.city}` : null);
+  }
+
+  // Watched link on top (always)
+  const { from, to } = watched;
+  if (from && to) {
+    drawGeodesic(from.lat, from.lon, to.lat, to.lon, BRIGHT, BRIGHT_OPA, 2);
+    for (const ap of [from, to]) {
+      L.marker([ap.lat, ap.lon], { icon: airportIcon, zIndexOffset: 1000 })
+        .bindTooltip(`${ap.code} · ${ap.city}`,
+          { className: 'ap-tip', permanent: false, direction: 'top', offset: [0, -10] })
+        .addTo(layers);
+    }
+  }
+}
+
+// ── File import ───────────────────────────────────────────────────────────────
+document.getElementById('import-btn').onclick = () =>
+  document.getElementById('file-input').click();
+
+document.getElementById('file-input').onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = '';
+
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    let raw;
+    try { raw = JSON.parse(ev.target.result); }
+    catch { alert('Invalid JSON'); return; }
+
+    const fwd = raw.relatedLinks         ?? [];
+    const bwd = raw.invertedRelatedLinks ?? [];
+    const watched = findWatchedLink([fwd, bwd]) ?? { from: null, to: null };
+
+    currentData = { fwd, bwd, watched };
+    document.getElementById('mode-controls').style.display = 'flex';
+
+    render();
+
+    // Fit bounds
+    const pts = [];
+    if (watched.from) pts.push([watched.from.lat, watched.from.lon]);
+    if (watched.to)   pts.push([watched.to.lat,   watched.to.lon]);
+    if (pts.length) map.fitBounds(pts, { padding: [80, 80], maxZoom: 5 });
+  };
+  reader.readAsText(file);
+};
+
+// ── Mode buttons ──────────────────────────────────────────────────────────────
+document.querySelectorAll('.mode-btn').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    mode = btn.dataset.mode;
+    render();
+  };
+});
+</script>
+</body>
+</html>
